@@ -68,6 +68,8 @@ export interface Address {
   city: string;
   state: string;
   pincode: string;
+  latitude?: number;
+  longitude?: number;
   is_default: boolean;
 }
 

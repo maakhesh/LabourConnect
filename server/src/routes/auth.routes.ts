@@ -1,74 +1,277 @@
 import { Router, Request, Response } from 'express';
-import { db } from '../config/db.js';
+import { pgPool } from '../config/db.js';
+import {
+  requireAuth,
+  AuthenticatedRequest,
+} from '../middlewares/auth.middleware.js';
 
 const router = Router();
 
-// Send OTP
-router.post('/send-otp', (req: Request, res: Response) => {
-  const { phone_number } = req.body;
-  if (!phone_number) {
-    return res.status(400).json({ error: 'Phone number is required' });
+// ============================================================
+// Format Indian phone number
+// ============================================================
+
+function formatPhoneNumber(phone: string): string {
+  let cleaned = phone.replace(/[\s\-()]/g, '');
+
+  if (!cleaned.startsWith('+')) {
+    if (cleaned.startsWith('91') && cleaned.length === 12) {
+      cleaned = '+' + cleaned;
+    } else if (cleaned.length === 10) {
+      cleaned = '+91' + cleaned;
+    }
   }
 
-  // In production, integration with SMS gateway (e.g. Twilio, MSG91) happens here.
-  // For prototype/demo, demo OTP is provided.
+  return cleaned;
+}
+
+// ============================================================
+// SEND OTP - DEVELOPMENT ONLY
+// ============================================================
+
+router.post('/send-otp', async (req: Request, res: Response) => {
+  const { phone_number } = req.body;
+
+  if (!phone_number) {
+    return res.status(400).json({
+      error: 'Phone number is required',
+    });
+  }
+
   return res.json({
     success: true,
-    message: `Verification code sent to ${phone_number}`,
+    message: 'Development OTP generated',
     demo_otp: '123456',
   });
 });
 
-// Verify OTP
-router.post('/verify-otp', (req: Request, res: Response) => {
+// ============================================================
+// VERIFY OTP - DEVELOPMENT ONLY
+// ============================================================
+
+router.post('/verify-otp', async (req: Request, res: Response) => {
   const { phone_number, otp } = req.body;
 
+  // Check input
   if (!phone_number || !otp) {
-    return res.status(400).json({ error: 'Phone number and OTP are required' });
+    return res.status(400).json({
+      error: 'Phone number and OTP are required',
+    });
   }
 
-  // Accept any 6 digit OTP or '123456' for smooth testing
-  if (otp.length !== 6 && otp !== '123456') {
-    return res.status(400).json({ error: 'Please enter a valid 6-digit OTP' });
+  // Development OTP
+  if (otp !== '123456') {
+    return res.status(400).json({
+      error: 'Invalid OTP. Use 123456 for development.',
+    });
   }
 
-  // If user phone is different from default, update phone
-  db.customer.phone_number = phone_number;
+  // Check database
+  if (!pgPool) {
+    return res.status(500).json({
+      error: 'Database connection not available',
+    });
+  }
 
-  const mockToken = `jwt_token_${Buffer.from(phone_number).toString('base64')}_${Date.now()}`;
+  try {
+    const e164Phone = formatPhoneNumber(phone_number);
 
-  return res.json({
-    success: true,
-    message: 'Authentication successful',
-    token: mockToken,
-    customer: db.customer,
-  });
+    // ========================================================
+    // Find existing user
+    // ========================================================
+
+    const userRes = await pgPool.query(
+      `SELECT id, phone_number, role
+       FROM public.users
+       WHERE phone_number = $1`,
+      [e164Phone]
+    );
+
+    let userId: string;
+    let role = 'customer';
+
+    // ========================================================
+    // Existing user
+    // ========================================================
+
+    if (userRes.rows.length > 0) {
+      userId = userRes.rows[0].id;
+      role = userRes.rows[0].role || 'customer';
+
+      console.log('Existing development user:', userId);
+    }
+
+    // ========================================================
+    // New user
+    // ========================================================
+
+    else {
+      const newUserRes = await pgPool.query(
+        `INSERT INTO public.users
+          (id, phone_number, role)
+         VALUES
+          (gen_random_uuid(), $1, 'customer')
+         RETURNING id, phone_number, role`,
+        [e164Phone]
+      );
+
+      userId = newUserRes.rows[0].id;
+      role = 'customer';
+
+      console.log('New development user created:', userId);
+    }
+
+    // ========================================================
+    // Find customer profile
+    // ========================================================
+
+    const customerRes = await pgPool.query(
+      `SELECT
+         c.*,
+         u.phone_number,
+         u.role
+       FROM public.customers c
+       JOIN public.users u
+         ON c.user_id = u.id
+       WHERE c.user_id = $1`,
+      [userId]
+    );
+
+    let customerProfile = customerRes.rows[0];
+
+    // ========================================================
+    // Create customer profile if it doesn't exist
+    // ========================================================
+
+    if (!customerProfile) {
+      const newCustomerRes = await pgPool.query(
+        `INSERT INTO public.customers
+          (id, user_id, full_name, email)
+         VALUES
+          (gen_random_uuid(), $1, $2, $3)
+         RETURNING *`,
+        [
+          userId,
+          `User ${userId.substring(0, 8)}`,
+          null,
+        ]
+      );
+
+      customerProfile = newCustomerRes.rows[0];
+
+      console.log(
+        'New customer profile created:',
+        customerProfile.id
+      );
+    }
+
+    // ========================================================
+    // Development authentication token
+    // ========================================================
+
+    const devToken = `dev-${userId}`;
+
+    return res.json({
+      success: true,
+      message: 'Development authentication successful',
+      token: devToken,
+      customer: {
+        ...customerProfile,
+        phone_number: e164Phone,
+        role,
+      },
+    });
+  } catch (err: any) {
+    console.error(
+      'Development OTP verification error:',
+      err
+    );
+
+    return res.status(500).json({
+      error: 'OTP verification failed',
+      message: err.message,
+    });
+  }
 });
 
-// Get current user
-router.get('/me', (_req: Request, res: Response) => {
-  return res.json({
-    success: true,
-    customer: db.customer,
-  });
-});
+// ============================================================
+// GET PROFILE
+// ============================================================
 
-// Update Profile
-router.put('/profile', (req: Request, res: Response) => {
-  const { full_name, email, avatar_url } = req.body;
-  if (full_name) db.customer.full_name = full_name;
-  if (email) db.customer.email = email;
-  if (avatar_url) db.customer.avatar_url = avatar_url;
+router.get(
+  '/profile',
+  requireAuth,
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      if (!req.user) {
+        return res.status(401).json({
+          error: 'Authentication required',
+        });
+      }
 
-  return res.json({
-    success: true,
-    customer: db.customer,
-  });
-});
+      if (!pgPool) {
+        return res.status(500).json({
+          error: 'Database connection not available',
+        });
+      }
 
-// Logout
+      const userRes = await pgPool.query(
+        `SELECT
+           u.id,
+           u.phone_number,
+           u.role,
+           c.id AS customer_id,
+           c.full_name AS customer_name,
+           c.email AS customer_email,
+           c.avatar_url AS customer_avatar,
+           w.id AS worker_id,
+           w.full_name AS worker_name,
+           w.is_verified,
+           w.is_available,
+           w.rating
+         FROM public.users u
+         LEFT JOIN public.customers c
+           ON u.id = c.user_id
+         LEFT JOIN public.workers w
+           ON u.id = w.user_id
+         WHERE u.id = $1`,
+        [req.user.id]
+      );
+
+      if (userRes.rows.length === 0) {
+        return res.status(404).json({
+          error: 'User profile not found',
+        });
+      }
+
+      return res.json({
+        success: true,
+        user: userRes.rows[0],
+      });
+    } catch (err: any) {
+      console.error('Get profile DB error:', err);
+
+      return res.status(500).json({
+        error: 'Failed to get user profile',
+        message: err.message,
+      });
+    }
+  }
+);
+
+// ============================================================
+// LOGOUT
+// ============================================================
+
 router.post('/logout', (_req: Request, res: Response) => {
-  return res.json({ success: true, message: 'Logged out successfully' });
+  return res.json({
+    success: true,
+    message: 'Logged out successfully',
+  });
 });
+
+// ============================================================
+// EXPORT
+// ============================================================
 
 export default router;
