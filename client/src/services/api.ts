@@ -8,7 +8,7 @@ import {
   AppNotification,
 } from '../types';
 
-const API_BASE = '/api';
+const API_BASE = 'https://labourconnect-0afv.onrender.com/api';
 
 async function fetchJSON<T>(endpoint: string, options?: RequestInit): Promise<T> {
   const token = localStorage.getItem('auth_token');
