@@ -52,21 +52,34 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     refreshAddresses();
   }, []);
 
+  
   const login = async (phone: string, otp: string): Promise<boolean> => {
-    try {
-      const res = await api.verifyOtp(phone, otp);
-      setCustomer(res.customer);
-      setIsAuthModalOpen(false);
-      await refreshAddresses();
-      return true;
-    } catch (err: any) {
-      alert(err.message || 'OTP verification failed');
-      return false;
-    }
-  };
+  try {
+    const res = await api.verifyOtp(phone, otp);
+
+    console.log('LOGIN RESPONSE:', res);
+    console.log('TOKEN RECEIVED:', res.token);
+
+    localStorage.setItem('auth_token', res.token);
+
+    console.log('TOKEN SAVED:', localStorage.getItem('auth_token'));
+
+    setCustomer(res.customer);
+    setIsAuthModalOpen(false);
+    await refreshAddresses();
+
+    return true;
+  } catch (err: any) {
+    console.error('LOGIN ERROR:', err);
+    alert(err.message || 'OTP verification failed');
+    return false;
+  }
+};
+
 
   const logout = () => {
-    setCustomer(null);
+  localStorage.removeItem('auth_token');
+  setCustomer(null);
   };
 
   const selectAddress = (address: Address) => {
